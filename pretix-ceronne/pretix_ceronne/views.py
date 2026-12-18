@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Club Céronne im ETV Hamburg e.V.
 import json
+import re
+from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
@@ -19,9 +21,12 @@ from pretix.base.services.seating import (
     SeatProtected, generate_seats, validate_plan_change,
 )
 from pretix.control.permissions import EventPermissionRequiredMixin
+from pretix.multidomain.urlreverse import eventreverse
 
 from . import pdf
-from .daten import saalplan_daten
+from .daten import (
+    STATUS_CACHE, eigene_plaetze, gutschein_rest, saalplan_daten, warenkorb_positionen,
+)
 from .regeln import TISCHMODI, einstellungen
 
 
@@ -252,15 +257,47 @@ class SaalplanPdfView(EventPermissionRequiredMixin, View):
 
 def status_im_shop(request, *args, **kwargs):
     """Live-Status für den Shop: welche buchbaren Plätze gerade frei sind. Kurz zwischengespeichert, damit viele
-    gleichzeitige Besucher den Server nicht belasten."""
+    gleichzeitige Besucher den Server nicht belasten. Die eigenen Plätze kommen je Besucher dazu, nie aus dem
+    gemeinsamen Zwischenspeicher."""
     event = request.event
     if not event.seating_plan_id:
         return JsonResponse({'frei': []})
-    schluessel = f'pretix_ceronne_status_{event.pk}'
+    schluessel = STATUS_CACHE.format(event.pk)
     frei = cache.get(schluessel)
     if frei is None:
         frei = sorted(event.free_seats().filter(subevent__isnull=True, product__isnull=False).values_list('seat_guid', flat=True))
         cache.set(schluessel, frei, 3)
-    antwort = JsonResponse({'frei': frei})
+    antwort = JsonResponse({
+        'frei': frei,
+        'eigene': eigene_plaetze(event, request, set(frei), request.GET.get('korb', '')),
+    })
     antwort['Cache-Control'] = 'no-store'
     return antwort
+
+
+def gutschein_passt(request, *args, **kwargs):
+    """Gilt der Gutschein für Tickets, die schon im eigenen Warenkorb liegen? Wenn nicht (z. B. Stehplatz-Gutschein,
+    ungültiger Code), geht es direkt auf die pretix-Einlöseseite, die auch alle Fehlermeldungen liefert."""
+    event = request.event
+    voucher = event.vouchers.filter(code__iexact=request.GET.get('voucher', '').strip()).first()
+    passt = bool(voucher and voucher.is_active() and gutschein_rest(event, voucher)) and any(
+        voucher.applies_to(p.item, p.variation) and (not voucher.seat_id or voucher.seat_id == p.seat_id)
+        for p in warenkorb_positionen(event, request, request.GET.get('korb', '')).filter(
+            voucher__isnull=True,
+        ).select_related('item', 'variation')
+    )
+    antwort = JsonResponse({'warenkorb': passt})
+    antwort['Cache-Control'] = 'no-store'
+    return antwort
+
+
+def gutschein_weiter(request, *args, **kwargs):
+    """Nach dem Anwenden eines Gutscheins auf den Warenkorb: Sind noch Einlösungen übrig, geht es für die weiteren
+    gewählten Plätze auf die Einlöseseite, sonst zurück zum Saalplan."""
+    event = request.event
+    namensraum = request.GET.get('korb', '')
+    kw = {'cart_namespace': namensraum} if re.fullmatch(r'[a-zA-Z0-9]{16}', namensraum) else {}
+    voucher = event.vouchers.filter(code__iexact=request.GET.get('voucher', '').strip()).first()
+    if voucher and voucher.is_active() and gutschein_rest(event, voucher):
+        return redirect(eventreverse(event, 'presale:event.redeem', kwargs=kw) + '?' + urlencode({'voucher': voucher.code}))
+    return redirect(eventreverse(event, 'presale:event.index', kwargs=kw))

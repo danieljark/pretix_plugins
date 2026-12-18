@@ -3,7 +3,8 @@
 from django.urls import re_path
 
 from .views import (
-    BelegungView, SaalplanDatenView, SaalplanPdfView, SaalplanView, status_im_shop,
+    BelegungView, SaalplanDatenView, SaalplanPdfView, SaalplanView, gutschein_passt,
+    gutschein_weiter, status_im_shop,
 )
 
 urlpatterns = [
@@ -22,4 +23,6 @@ urlpatterns = [
 # Shop-Adressen (unterhalb der Veranstaltung)
 event_patterns = [
     re_path(r'^saalplan/status\.json$', status_im_shop, name='status'),
+    re_path(r'^saalplan/gutschein-weiter$', gutschein_weiter, name='gutschein_weiter'),
+    re_path(r'^saalplan/gutschein\.json$', gutschein_passt, name='gutschein_passt'),
 ]

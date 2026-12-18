@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Club Céronne im ETV Hamburg e.V.
+from django.core.cache import cache
 from django.dispatch import receiver
 from django.templatetags.static import static
 from django.template.loader import get_template
@@ -12,7 +13,9 @@ from pretix.multidomain.urlreverse import eventreverse
 from pretix.control.signals import html_head as control_html_head, nav_event
 from pretix.presale.signals import footer_link, render_seating_plan
 
-from .daten import saalplan_daten, tischname
+from .daten import (
+    STATUS_CACHE, gutschein_rest, saalplan_daten, tischname, warenkorb_positionen,
+)
 from .regeln import einstellungen, pruefen
 
 QUELLCODE_URL = 'https://github.com/danieljark/pretix_plugins'
@@ -71,12 +74,23 @@ def platzauswahl_im_gutschein(sender, request=None, **kwargs):
 def saalplan_im_shop(sender, request, subevent=None, voucher=None, **kwargs):
     if subevent is not None or not sender.seating_plan_id:
         return ''
-    daten = saalplan_daten(sender, request, voucher)
+    # Im pretix-Widget hat der Warenkorb einen eigenen Namensraum in der Adresse
+    namensraum = (request.resolver_match.kwargs.get('cart_namespace') if request.resolver_match else '') or ''
+    korb_kw = {'cart_namespace': namensraum} if namensraum else {}
+    # Nach dem Ändern des Warenkorbs wird die Seite neu geladen – die Live-Abfrage darf dann keinen alten Stand melden
+    cache.delete(STATUS_CACHE.format(sender.pk))
+    daten = saalplan_daten(sender, request, voucher, namensraum=namensraum)
     if not daten['gutschein_platz']:
-        daten['status_url'] = eventreverse(sender, 'plugins:pretix_ceronne:status')
+        daten['status_url'] = eventreverse(sender, 'plugins:pretix_ceronne:status') + (f'?korb={namensraum}' if namensraum else '')
     daten['veranstaltung'] = sender.pk
-    daten['einloesen_url'] = eventreverse(sender, 'presale:event.redeem')
+    daten['einloesen_url'] = eventreverse(sender, 'presale:event.redeem', kwargs=korb_kw)
+    daten['entfernen_url'] = eventreverse(sender, 'presale:event.cart.remove', kwargs=korb_kw)
+    daten['korb_gutschein_url'] = eventreverse(sender, 'presale:event.cart.voucher', kwargs=korb_kw)
+    daten['gutschein_passt_url'] = eventreverse(sender, 'plugins:pretix_ceronne:gutschein_passt') + (f'?korb={namensraum}' if namensraum else '')
+    daten['weiter_url'] = eventreverse(sender, 'plugins:pretix_ceronne:gutschein_weiter') + (f'?korb={namensraum}' if namensraum else '')
+    daten['korb_ohne_gutschein'] = warenkorb_positionen(sender, request, namensraum).filter(voucher__isnull=True).count()
     daten['gutschein'] = voucher.code if voucher is not None else None
+    daten['gutschein_rest'] = gutschein_rest(sender, voucher) if voucher is not None else None
     gruppen = {}
     for p in daten['plaetze']:
         if p['s'] == 'frei':
@@ -90,6 +104,7 @@ def saalplan_im_shop(sender, request, subevent=None, voucher=None, **kwargs):
         'daten': daten,
         'gruppen': gruppen,
         'frei': sum(1 for p in daten['plaetze'] if p['s'] == 'frei'),
+        'eigene': sum(1 for p in daten['plaetze'] if p['s'] == 'eigener'),
         'regeln': daten['regeln'],
     }, request=request)
 

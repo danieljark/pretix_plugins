@@ -6,6 +6,7 @@
 
 .cs-legende { display: flex; flex-wrap: wrap; gap: .4em 1.4em; list-style: none; margin: .5em 0 1em; padding: 0; }
 .cs-legende li { align-items: center; display: flex; gap: .4em; }
+.cs-legende li[hidden] { display: none; }
 .cs-punkt { flex: none; height: 1.2em; width: 1.2em; }
 
 .cs-werkzeuge { display: flex; gap: .4em; margin-bottom: .4em; }
@@ -28,6 +29,12 @@
 .cs-sitz--belegt { stroke: #888; }
 .cs-kreuz { pointer-events: none; stroke: #666; stroke-width: 2; }
 
+.cs-sitz--eigen { cursor: pointer; stroke: #1b5e20; stroke-width: 4; paint-order: stroke; }
+.cs-sitz--eigen:hover { stroke: #000; }
+.cs-sitz--eigen:focus { outline: none; }
+.cs-sitz--eigen:focus-visible { stroke: #000; stroke-width: 5; }
+.cs-haken { fill: none; pointer-events: none; stroke: #fff; stroke-width: 2.5; }
+
 .cs-liste { margin: 1em 0; }
 .cs-liste summary { cursor: pointer; font-weight: 600; min-height: 44px; padding: .6em 0; }
 .cs-liste fieldset { border: 0; margin: 0 0 .6em; padding: 0; }
@@ -40,6 +47,7 @@
 
 .cs-regeln { color: #333; }
 .cs-meldung { background: #fdecea; border-left: 4px solid #b71c1c; color: #7f1010; margin: 1em 0; padding: .6em .9em; }
+.cs-hinweis { background: #fff8e1; border-left: 4px solid #b26a00; color: #4a3000; margin: 1em 0; padding: .6em .9em; }
 .cs-vorschlag { align-items: center; display: flex; flex-wrap: wrap; gap: .5em; margin: 0 0 .8em; }
 .cs-vorschlag .form-control { width: 5em; }
 .cs-vorschlag .btn, .cs-vorschlag .form-control { min-height: 44px; }

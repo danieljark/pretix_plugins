@@ -160,19 +160,22 @@
     });
 
     var pos = {}, belegt = {}, tischPlaetze = {};
+    var eigene = {}; // Plätze im eigenen Warenkorb: {Platz-ID: {id: Warenkorb-Position, fest: Gutschein mit festem Platz}}
     d.plaetze.forEach(function (p) {
       pos[p.g] = p;
+      if (!admin && p.s === 'eigener') eigene[p.g] = p.korb;
       if (!admin && !kaestchen[p.g]) belegt[p.g] = true;
       (tischPlaetze[p.t] = tischPlaetze[p.t] || []).push(p);
     });
     var nb = nachbarn(d.plaetze);
 
     // pretix füllt bei nur einem weiteren Produkt (z. B. Stehplatz) die Menge mit „1“ vor – neben einem Saalplan würde
-    // so unbemerkt ein zusätzliches Ticket mitgekauft. Diese Vorbelegung zurücksetzen.
+    // so unbemerkt ein zusätzliches Ticket mitgekauft. Diese Vorbelegung zurücksetzen. Ist nur noch eine
+    // Gutschein-Einlösung frei, ist es statt der Menge ein Optionsfeld (_selected_item).
     if (!admin) {
       var formular = wurzel.closest('form');
-      if (formular) formular.querySelectorAll('input.input-item-count[value="1"], input[type=checkbox][name^="item_"][checked], input[type=checkbox][name^="variation_"][checked]').forEach(function (f) {
-        if (f.type === 'checkbox') f.checked = false; else f.value = '0';
+      if (formular) formular.querySelectorAll('input.input-item-count[value="1"], input[type=checkbox][name^="item_"][checked], input[type=checkbox][name^="variation_"][checked], input[type=radio][name="_selected_item"][checked]').forEach(function (f) {
+        if (f.type !== 'number' && f.type !== 'text') f.checked = false; else f.value = '0';
       });
     }
 
@@ -200,21 +203,37 @@
       return kaestchen[p.g];
     }
 
+    function bedienbar(c) { return c._frei || c._eigen; }
+
     function zustand(c, frei) {
-      var p = c._p;
+      var p = c._p, eigen = !!eigene[p.g];
       c._frei = frei;
+      c._eigen = eigen;
       c.classList.toggle('cs-sitz--frei', frei);
-      c.classList.toggle('cs-sitz--belegt', !frei);
-      c.setAttribute('fill', frei ? (farbe[p.k] || '#999') : '#c4c4c4');
-      if (c._kreuz) c._kreuz.setAttribute('visibility', frei ? 'hidden' : 'visible');
+      c.classList.toggle('cs-sitz--eigen', eigen);
+      c.classList.toggle('cs-sitz--belegt', !frei && !eigen);
+      c.setAttribute('fill', eigen ? '#1b5e20' : frei ? (farbe[p.k] || '#999') : '#c4c4c4');
+      if (c._kreuz) c._kreuz.setAttribute('visibility', frei || eigen ? 'hidden' : 'visible');
+      if (c._haken) c._haken.setAttribute('visibility', eigen ? 'visible' : 'hidden');
+      var beschriftung = c._name + (eigen ? ' – in deinem Warenkorb, Klick entfernt den Platz' : '');
+      c.setAttribute('aria-label', beschriftung);
+      c.querySelector('title').textContent = beschriftung;
       if (frei) {
         c.setAttribute('role', 'checkbox');
         c.removeAttribute('aria-hidden');
         if (c.getAttribute('tabindex') !== '0') c.setAttribute('tabindex', '-1');
         if (!admin) { var k = kasten(p); k.disabled = false; if (k.closest('label')) k.closest('label').hidden = false; }
       } else {
-        ['role', 'aria-checked', 'tabindex'].forEach(function (a) { c.removeAttribute(a); });
-        c.setAttribute('aria-hidden', 'true');
+        c.removeAttribute('aria-checked');
+        if (eigen) {
+          c.setAttribute('role', 'button');
+          c.removeAttribute('aria-hidden');
+          if (c.getAttribute('tabindex') !== '0') c.setAttribute('tabindex', '-1');
+        } else {
+          c.removeAttribute('role');
+          c.removeAttribute('tabindex');
+          c.setAttribute('aria-hidden', 'true');
+        }
         c.classList.remove('cs-sitz--gewaehlt');
         var kk = kaestchen[p.g];
         if (kk) { kk.checked = false; kk.disabled = true; if (kk.closest('label')) kk.closest('label').hidden = true; }
@@ -224,7 +243,7 @@
 
     d.plaetze.forEach(function (p) {
       var waehlbar = !!kaestchen[p.g];
-      var live = !admin && !!p.i;
+      var live = !admin && (!!p.i || !!eigene[p.g]);
       var fill = '#c4c4c4', klasse = 'cs-sitz';
       if (admin && p.s === 'verkauft') { fill = '#2e7d32'; klasse += ' cs-sitz--verkauft'; }
       else if (admin && p.s === 'gutschein' && !waehlbar) { fill = '#e65100'; klasse += ' cs-sitz--gutschein'; }
@@ -254,20 +273,39 @@
       var titel = el('title', {}, c);
       titel.textContent = name;
       c._p = p;
+      c._name = name;
       if (live) {
         c._kreuz = el('path', { d: 'M' + (p.x - r / 2) + ' ' + (p.y - r / 2) + 'l' + r + ' ' + r + 'm0 ' + (-r) + 'l' + (-r) + ' ' + r, class: 'cs-kreuz', 'aria-hidden': 'true' }, gruppe);
+        c._haken = el('path', { d: 'M' + (p.x - r / 2) + ' ' + p.y + 'l' + (r * 0.4) + ' ' + (r * 0.4) + 'l' + (r * 0.6) + ' ' + (-r * 0.8), class: 'cs-haken', 'aria-hidden': 'true' }, gruppe);
         zustand(c, waehlbar);
       } else c._frei = true;
       sitze.push(c);
       sitzVon[p.g] = c;
     });
-    var ersterFreier = sitze.filter(function (c) { return c._frei; })[0];
+    var ersterFreier = sitze.filter(bedienbar)[0];
     if (ersterFreier) ersterFreier.setAttribute('tabindex', '0');
 
     var liste = wurzel.querySelector('.cs-auswahl__liste');
     var leer = wurzel.querySelector('.cs-auswahl__leer');
     var absenden = wurzel.querySelector('.cs-absenden');
     var meldung = wurzel.querySelector('.cs-meldung');
+    var hinweis = wurzel.querySelector('.cs-hinweis');
+    var restText = wurzel.querySelector('.cs-gutschein-rest');
+    var legendeEigen = wurzel.querySelector('.cs-legende-eigen');
+
+    // Plätze, für die der Gutschein gilt: pretix vergibt die Einlösungen in der Reihenfolge der Formularfelder,
+    // gleichnamige Felder (gleiches Produkt, gleiche Variante) zusammengefasst
+    function mitGutschein(a) {
+      var je = {}, reihenfolge = [], ergebnis = {};
+      wurzel.querySelectorAll('input[name^="seat_"]').forEach(function (k) {
+        if (k !== kaestchen[k.value] || !a[k.value]) return;
+        if (!je[k.name]) { je[k.name] = []; reihenfolge.push(k.name); }
+        je[k.name].push(k.value);
+      });
+      var rest = d.gutschein_rest;
+      reihenfolge.forEach(function (n) { je[n].forEach(function (g) { if (rest-- > 0) ergebnis[g] = true; }); });
+      return ergebnis;
+    }
 
     function auswahl() {
       var a = {};
@@ -285,9 +323,12 @@
       });
       wurzel.dispatchEvent(new CustomEvent('cs-auswahl', { detail: Object.keys(a).map(function (g) { return pos[g]; }) }));
       if (admin) return;
+      if (legendeEigen) legendeEigen.hidden = !Object.keys(eigene).length;
+      if (!liste) return; // ausgebucht: nur der Plan, keine Auswahl
       liste.textContent = '';
       var ids = Object.keys(a);
       var produkte = d.produkte || {};
+      var rabatt = d.gutschein ? mitGutschein(a) : {};
       ids.forEach(function (g) {
         var p = pos[g];
         var vs = varianten[p.i];
@@ -309,7 +350,7 @@
         function zeigePreis(x) {
           beschreibung.textContent = x.beschreibung || '';
           beschreibung.hidden = !x.beschreibung;
-          preisZeile.textContent = x.preis_neu
+          preisZeile.textContent = x.preis_neu && rabatt[g]
             ? 'Ursprünglicher Preis: ' + x.preis + ' · Neuer Preis: ' + x.preis_neu
             : 'Preis: ' + (x.preis || '');
         }
@@ -317,18 +358,21 @@
           // Variante je Platz (z. B. Standard/Ermäßigt) – bestimmt den Feldnamen seat_<produkt>_<variante>
           var wahl = document.createElement('select');
           wahl.className = 'form-control cs-variante';
+          wahl.dataset.platz = g;
           wahl.setAttribute('aria-label', 'Ticketart für ' + p.l);
           var gewaehlt = vs[0];
           vs.forEach(function (v) {
             var o = document.createElement('option');
             o.value = v.id;
-            o.textContent = v.name + ' – ' + (v.preis_neu || v.preis);
+            o.textContent = v.name + ' – ' + (rabatt[g] && v.preis_neu || v.preis);
             if (k.name === 'seat_' + p.i + '_' + v.id) { o.selected = true; gewaehlt = v; }
             wahl.appendChild(o);
           });
           wahl.addEventListener('change', function () {
             k.name = 'seat_' + p.i + '_' + wahl.value;
-            zeigePreis(vs.filter(function (v) { return String(v.id) === wahl.value; })[0]);
+            aktualisiere(); // die Variante kann ändern, welche Plätze den Gutschein bekommen
+            var neu = liste.querySelector('select[data-platz="' + g + '"]');
+            if (neu) neu.focus();
           });
           li.appendChild(wahl);
           zeigePreis(gewaehlt);
@@ -351,7 +395,15 @@
         liste.appendChild(li);
       });
       leer.hidden = ids.length > 0;
-      var fehler = pruefen(d.plaetze, pos, nb, belegt, a, regeln);
+      // Wie auf dem Server zählen eigene Plätze im Warenkorb mit, außer denen aus Gutscheinen mit festem Platz
+      var zusammen = Object.assign({}, a);
+      Object.keys(eigene).forEach(function (g) { if (!eigene[g].fest) zusammen[g] = true; });
+      var fehler = pruefen(d.plaetze, pos, nb, belegt, zusammen, regeln);
+      if (restText) {
+        var ohne = ids.length - d.gutschein_rest;
+        restText.textContent = 'Er gilt noch für ' + d.gutschein_rest + (d.gutschein_rest === 1 ? ' Platz.' : ' Plätze.') +
+          (ohne > 0 ? ' ' + (ohne === 1 ? 'Ein Platz wird' : ohne + ' Plätze werden') + ' zum normalen Preis gebucht.' : '');
+      }
       meldung.hidden = !fehler;
       meldung.textContent = fehler || '';
       if (absenden) absenden.disabled = ids.length === 0 || !!fehler;
@@ -369,7 +421,40 @@
       aktualisiere();
     }
 
+    // Formular über die pretix-eigene Verarbeitung (data-asynctask) absenden. pretix führt danach immer auf die
+    // Shopseite (next geht bei der Hintergrundverarbeitung verloren) – ein anderes Ziel merkt sich der Browser selbst.
+    var zielSchluessel = 'cs-ziel-' + d.veranstaltung;
+    function senden(adresse, felder, ziel) {
+      var token = document.querySelector('input[name=csrfmiddlewaretoken]');
+      var f = document.createElement('form');
+      f.method = 'post';
+      f.hidden = true;
+      f.action = adresse;
+      try { sessionStorage.setItem(zielSchluessel, JSON.stringify([Date.now(), ziel])); } catch (e) { /* dann Shopseite */ }
+      f.setAttribute('data-asynctask', '');
+      if (token) felder.csrfmiddlewaretoken = token.value;
+      Object.keys(felder).forEach(function (n) {
+        var i = document.createElement('input');
+        i.type = 'hidden'; i.name = n; i.value = felder[n];
+        f.appendChild(i);
+      });
+      document.body.appendChild(f);
+      f.requestSubmit();
+    }
+    function dieseSeite() {
+      var q = new URLSearchParams(window.location.search);
+      ['require_cookie', 'voucher_invalid', 'async_id'].forEach(function (n) { q.delete(n); });
+      return window.location.pathname + (q.toString() ? '?' + q : '');
+    }
+
+    var wirdEntfernt = false;
     function umschalten(c) {
+      if (c._eigen) {
+        if (wirdEntfernt) return;
+        wirdEntfernt = true;
+        senden(d.entfernen_url, { id: eigene[c._p.g].id }, dieseSeite());
+        return;
+      }
       if (!admin && regeln.tischmodus === 'nur_tische') return tischUmschalten(c._p.t);
       var k = admin ? kaestchen[c._p.g] : kasten(c._p);
       k.checked = k.type === 'radio' ? true : !k.checked;
@@ -377,7 +462,7 @@
     }
 
     function fokus(c) {
-      sitze.forEach(function (s) { if (s._frei) s.setAttribute('tabindex', '-1'); });
+      sitze.forEach(function (s) { if (bedienbar(s)) s.setAttribute('tabindex', '-1'); });
       c.setAttribute('tabindex', '0');
       sichtbarMachen(c._p);
       c.focus({ preventScroll: true });
@@ -387,7 +472,7 @@
     function naechster(c, dx, dy) {
       var best = null, bestWert = Infinity;
       sitze.forEach(function (s) {
-        if (s === c || !s._frei) return;
+        if (s === c || !bedienbar(s)) return;
         var vx = s._p.x - c._p.x, vy = s._p.y - c._p.y;
         var vor = vx * dx + vy * dy;
         if (vor <= 0) return;
@@ -400,7 +485,7 @@
     var gezogen = false, letzterZeiger = 'mouse', sichtbarMachen = function () {};
     gruppe.addEventListener('click', function (e) {
       if (gezogen) { gezogen = false; return; }
-      var c = e.target.closest('.cs-sitz--frei');
+      var c = e.target.closest('.cs-sitz--frei, .cs-sitz--eigen');
       if (!c) return;
       // Auf dem Handy sind die Plätze in der Gesamtansicht zu klein zum Treffen: erst heranzoomen
       if (letzterZeiger === 'touch' && r * pixelJeEinheit() < 9) {
@@ -411,7 +496,7 @@
       fokus(c); umschalten(c);
     });
     gruppe.addEventListener('keydown', function (e) {
-      var c = e.target.closest('.cs-sitz--frei');
+      var c = e.target.closest('.cs-sitz--frei, .cs-sitz--eigen');
       if (!c) return;
       var richtung = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.key];
       if (richtung) {
@@ -588,11 +673,22 @@
     // nicht verloren geht. Wiederhergestellt werden nur Plätze, die noch frei sind; die Variante (z. B. Ermäßigt)
     // steckt im Feldnamen seat_<produkt>_<variante>.
     if (!admin && d.veranstaltung) {
+      try {
+        var ziel = JSON.parse(sessionStorage.getItem(zielSchluessel) || 'null');
+        sessionStorage.removeItem(zielSchluessel);
+        // Bei einer Fehlermeldung hier bleiben, sonst ginge sie verloren
+        if (ziel && Date.now() - ziel[0] < 60000 && ziel[1] !== dieseSeite() && !document.querySelector('.alert-danger')) {
+          window.location.replace(ziel[1]);
+          return;
+        }
+      } catch (e) { /* ohne Speicher: auf der Shopseite bleiben */ }
       var speicherSchluessel = 'cs-auswahl-' + d.veranstaltung;
+      var zurueckgestellt = []; // gemerkte Plätze, für die der aktive Gutschein nicht gilt
       var speichern = function () {
         try {
           var a = auswahl();
-          sessionStorage.setItem(speicherSchluessel, JSON.stringify(Object.keys(a).map(function (g) { return [g, kaestchen[g].name]; })));
+          sessionStorage.setItem(speicherSchluessel, JSON.stringify(
+            Object.keys(a).map(function (g) { return [g, kaestchen[g].name]; }).concat(zurueckgestellt)));
         } catch (e) { /* Speicher nicht verfügbar (z. B. privates Fenster): dann eben ohne */ }
       };
       try {
@@ -600,34 +696,68 @@
         var wieder = 0;
         gemerkt.forEach(function (e) {
           var c = sitzVon[e[0]], p = pos[e[0]];
+          if (p && p.s === 'gesperrt' && d.gutschein) { zurueckgestellt.push(e); return; }
           if (!c || !c._frei || !p) return;
           var k = kasten(p);
-          if (new RegExp('^seat_' + p.i + '(_\\d+)?$').test(e[1])) k.name = e[1];
+          var vsp = varianten[p.i];
+          if (vsp ? vsp.some(function (v) { return e[1] === 'seat_' + p.i + '_' + v.id; }) : e[1] === 'seat_' + p.i) k.name = e[1];
           k.checked = true;
           wieder++;
         });
         if (wieder) aktualisiere();
+        if (zurueckgestellt.length && hinweis) {
+          hinweis.hidden = false;
+          hinweis.textContent = 'Dieser Gutschein gilt nicht für: ' + zurueckgestellt.map(function (e) { return pos[e[0]].l; }).join('; ') +
+            '. Ohne Gutschein kannst du diese Plätze danach auf der Shopseite buchen, sie bleiben gemerkt.';
+        }
       } catch (e) { /* ungültiger Eintrag: ignorieren */ }
       wurzel.addEventListener('cs-auswahl', speichern);
       wurzel.addEventListener('change', speichern);
-      var formular2 = wurzel.closest('form');
-      if (formular2) formular2.addEventListener('submit', function () {
-        try { sessionStorage.removeItem(speicherSchluessel); } catch (e) { /* egal */ }
-      });
+      // Beim Absenden bleibt die Auswahl gemerkt, falls der Server die Buchung ablehnt. Hat es geklappt, gehören die
+      // Plätze beim nächsten Laden zum eigenen Warenkorb und werden hier nicht mehr wiederhergestellt.
+      speichern();
+      // Liegen schon Tickets ohne Gutschein im Warenkorb, gilt der Code zuerst für sie. Sind noch Plätze ausgewählt,
+      // geht es danach mit den restlichen Einlösungen auf der Einlöseseite weiter.
+      var gutscheinEinloesen = function (code) {
+        speichern();
+        var mitCode = function (adresse) {
+          var u = new URL(adresse, window.location.href);
+          u.searchParams.set('voucher', code);
+          return u;
+        };
+        var zurEinloeseseite = function () { window.location.href = mitCode(d.einloesen_url).href; };
+        if (!d.korb_ohne_gutschein) return zurEinloeseseite();
+        fetch(mitCode(d.gutschein_passt_url).href, { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (antwort) { return antwort.json(); })
+          .then(function (j) {
+            if (!j.warenkorb) return zurEinloeseseite();
+            var weiter = mitCode(d.weiter_url);
+            senden(d.korb_gutschein_url, { voucher: code },
+              Object.keys(auswahl()).length ? weiter.pathname + weiter.search : dieseSeite());
+          })
+          .catch(zurEinloeseseite);
+      };
       var einloesen = document.getElementById('cs-gutschein-einloesen');
       var codeFeld = document.getElementById('cs-gutscheincode');
       if (einloesen && codeFeld && d.einloesen_url) {
         var los = function () {
           var code = codeFeld.value.trim();
           if (!code) { codeFeld.focus(); return; }
-          speichern();
-          window.location.href = d.einloesen_url + '?voucher=' + encodeURIComponent(code);
+          gutscheinEinloesen(code);
         };
         einloesen.addEventListener('click', los);
         codeFeld.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); los(); } });
       }
       // Auch das pretix-eigene Feld „Gutschein einlösen“ auf der Seite: vorher die Auswahl sichern
-      document.querySelectorAll('form[action$="/redeem"]').forEach(function (f) { f.addEventListener('submit', speichern); });
+      document.querySelectorAll('form[action$="/redeem"]').forEach(function (f) {
+        f.addEventListener('submit', function (e) {
+          speichern();
+          var feld = f.querySelector('[name=voucher]');
+          if (!d.korb_ohne_gutschein || !feld || !feld.value.trim()) return;
+          e.preventDefault();
+          gutscheinEinloesen(feld.value.trim());
+        });
+      });
     }
 
     // Live: im Hintergrund alle paar Sekunden nur den Platzstatus holen und die Plätze umfärben – kein Neuladen
@@ -642,15 +772,18 @@
           .then(function (j) {
             var frei = {}, verloren = [], geaendert = false;
             j.frei.forEach(function (g) { frei[g] = true; });
+            eigene = j.eigene || {};
             sitze.forEach(function (c) {
-              var jetzt = !!frei[c._p.g];
-              if (jetzt === c._frei) return;
+              var eigen = !!eigene[c._p.g];
+              var jetzt = !!c._p.i && !eigen && !!frei[c._p.g];
+              if (jetzt === c._frei && eigen === c._eigen) return;
               geaendert = true;
-              if (!jetzt && kaestchen[c._p.g] && kaestchen[c._p.g].checked) verloren.push(c._p.l);
+              if (!jetzt && !eigen && kaestchen[c._p.g] && kaestchen[c._p.g].checked) verloren.push(c._p.l);
               zustand(c, jetzt);
             });
             if (zahl) zahl.textContent = String(sitze.filter(function (c) { return c._frei; }).length);
             if (geaendert) aktualisiere();
+            if (!liste && sitze.some(bedienbar)) window.location.reload(); // war ausgebucht, jetzt ist wieder etwas frei
             if (verloren.length) {
               meldung.hidden = false;
               meldung.textContent = verloren.join(', ') + (verloren.length === 1 ? ' wurde' : ' wurden') +
@@ -662,6 +795,8 @@
       };
       setInterval(abfragen, 4000);
       document.addEventListener('visibilitychange', abfragen);
+      // „Zurück“ im Browser zeigt sonst eine eingefrorene Seite mit altem Warenkorb
+      window.addEventListener('pageshow', function (e) { if (e.persisted) window.location.reload(); });
     }
   }
 

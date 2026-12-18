@@ -4,20 +4,32 @@ from django.db.models import F, Q
 from django.urls import reverse
 from django.utils.timezone import now
 
-from pretix.base.models import Order, OrderPosition, Voucher
+from pretix.base.models import CartPosition, Order, OrderPosition, Voucher
 from pretix.base.templatetags.money import money_filter
 
 from .regeln import einstellungen
 
+STATUS_CACHE = 'pretix_ceronne_status_{}'
 SITZ_RADIUS = 10  # Standardgröße im pretix-Saalplanformat
+
+
+def _waehlbare_varianten(item, voucher):
+    return [
+        v for v in item.variations.all()
+        if v.active and v.is_available() and (voucher or not v.hide_without_voucher)
+        and (not voucher or voucher.applies_to(item, v))
+    ]
 
 
 def _buchbar(item, voucher):
     if not item or not item.active:
         return False
-    if item.require_voucher and not voucher:
+    if (item.require_voucher or item.hide_without_voucher) and not voucher:
         return False
-    if item.has_variations and not any(v.active for v in item.variations.all()):
+    if item.has_variations:
+        if not _waehlbare_varianten(item, voucher):
+            return False
+    elif voucher and not voucher.applies_to(item):
         return False
     return item.is_available()
 
@@ -44,12 +56,42 @@ def varianten(item, currency, voucher=None):
             beschreibung=str(v.description).strip() if v.description else '',
             **_preise(voucher, item, v, v.default_price if v.default_price is not None else item.default_price, currency),
         )
-        for v in item.variations.all() if v.active
+        for v in _waehlbare_varianten(item, voucher)
     ]
 
 
 def tischname(zone, reihe, mehrere_zonen):
     return f'{zone} {reihe}' if mehrere_zonen else reihe
+
+
+def warenkorb_positionen(event, request, namensraum=''):
+    """Positionen im Warenkorb dieses Besuchers. Liest nur die Sitzung und legt keinen neuen Warenkorb an."""
+    schluessel = f'current_cart_event_{event.pk}' + (f'_{namensraum}' if namensraum else '')
+    korb = request.session.get(schluessel) if request is not None and hasattr(request, 'session') else None
+    if not korb or korb not in request.session.get('carts', {}):
+        return CartPosition.objects.none()
+    return CartPosition.objects.filter(event=event, cart_id=korb)
+
+
+def eigene_plaetze(event, request, frei, namensraum=''):
+    """Plätze im eigenen Warenkorb: {Platz-ID: {'id': Warenkorb-Position, 'fest': Gutschein mit festem Platz}}.
+
+    Abgelaufene Reservierungen zählen mit, solange den Platz niemand anderes hat – pretix verlängert sie beim
+    nächsten Schritt von selbst.
+    """
+    return {
+        p.seat.seat_guid: {'id': p.pk, 'fest': bool(p.voucher_id and p.voucher.seat_id)}
+        for p in warenkorb_positionen(event, request, namensraum).filter(
+            seat__isnull=False, subevent__isnull=True,
+        ).select_related('seat', 'voucher')
+        if p.expires >= now() or p.seat.seat_guid in frei
+    }
+
+
+def gutschein_rest(event, voucher):
+    """So oft lässt sich der Gutschein noch einlösen (Einlösungen in laufenden Warenkörben abgezogen)."""
+    im_korb = CartPosition.objects.filter(event=event, voucher=voucher, expires__gte=now()).count()
+    return max(0, voucher.max_usages - voucher.redeemed - im_korb)
 
 
 def gutschein_plaetze(event):
@@ -61,10 +103,10 @@ def gutschein_plaetze(event):
     }
 
 
-def saalplan_daten(event, request=None, voucher=None, admin=False, mit_namen=True):
+def saalplan_daten(event, request=None, voucher=None, admin=False, mit_namen=True, namensraum=''):
     """Alles, was der Plan zum Zeichnen braucht: Flächen, Plätze mit Status, Kategorien mit Preis, Regeln.
 
-    Status im Shop: frei / belegt / gesperrt (nicht buchbar).
+    Status im Shop: frei / eigener (im eigenen Warenkorb) / belegt / gesperrt (nicht buchbar).
     Im Backend zusätzlich: verkauft (mit Bestellung), gutschein (durch Gutschein reserviert), warenkorb, blockiert.
     Löst jemand einen Gutschein mit festem Platz ein, ist im Shop nur dieser Platz frei.
     """
@@ -77,6 +119,8 @@ def saalplan_daten(event, request=None, voucher=None, admin=False, mit_namen=Tru
     # Produkte einmal laden und je Produkt nur einmal prüfen (sonst einige hundert Abfragen pro Seitenaufruf)
     produkte = event.items.prefetch_related('variations').in_bulk({s.product_id for s in sitze.values() if s.product_id})
     buchbar_cache = {}
+
+    eigene = {} if admin else eigene_plaetze(event, request, frei, namensraum)
 
     gutschein_platz = voucher.seat.seat_guid if voucher is not None and voucher.seat_id else None
     if gutschein_platz:
@@ -130,6 +174,8 @@ def saalplan_daten(event, request=None, voucher=None, admin=False, mit_namen=Tru
             status = 'gutschein'
         elif admin and sitz and sitz.blocked:
             status = 'blockiert'
+        elif raw.guid in eigene:
+            status = 'eigener'
         elif buchbar and raw.guid in frei:
             status = 'frei'
         elif buchbar:
@@ -163,6 +209,8 @@ def saalplan_daten(event, request=None, voucher=None, admin=False, mit_namen=Tru
             't': tischname(raw.zone, raw.row, mehrere_zonen),
             'nr': raw.number,
         }
+        if status == 'eigener':
+            p['korb'] = eigene[raw.guid]
         if raw.guid in verkauft:
             p.update(verkauft[raw.guid] if mit_namen else {'o': verkauft[raw.guid]['o']})
         elif raw.guid in reserviert:

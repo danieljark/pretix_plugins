@@ -25,6 +25,11 @@ diese Oberflächen liefert das Plugin.
   „Ursprünglicher Preis … · Neuer Preis …“
 
   ![Auswahl mit Varianten und Gutschein](../docs/shop-auswahl.png)
+- **Eigener Warenkorb im Plan:** Plätze im eigenen Warenkorb sind grün mit Haken; ein Klick (oder Enter) entfernt sie
+  sofort. Alle anderen Besucher sehen sie weiterhin nur als belegt. Entsteht dabei eine Einzellücke, erscheint der Hinweis
+- **Gutscheine und Warenkorb:** Ein Code gilt zuerst für passende Tickets im Warenkorb, dann für die offene Auswahl, so oft
+  wie Einlösungen frei sind. Weitere Plätze werden zum normalen Preis gebucht, das steht vorher dabei. Plätze, für die der
+  Gutschein nicht gilt, sind auf der Einlöseseite nicht wählbar und bleiben gemerkt. Je Ticket gilt ein Gutschein (pretix)
 - **Gutschein ohne Verlust der Auswahl:** Feld „Gutscheincode“ direkt in „Deine Auswahl“. Die gewählten Plätze (inkl.
   Variante) merkt sich der Browser für die Veranstaltung und stellt sie nach dem Einlösen wieder her – auch beim
   pretix-eigenen Feld „Gutschein einlösen“
